@@ -1,0 +1,61 @@
+# OpenTimestamps for the public commitment files (D11, ledger_v1.md §6.1; staging plan E).
+# Copy this file to .github/workflows/ots.yml in indicatorium/track-record-staging (and later track-record).
+# It needs only the built-in GITHUB_TOKEN (Settings → Actions → General → Workflow permissions: Read and write).
+#
+# - On every push that adds commitments/**/*.json: `ots stamp` each file that has no .ots yet → <file>.ots.
+# - Every 6 hours: try to upgrade each pending proof. An upgraded proof is written as <file>.complete.ots;
+#   the first <file>.ots is never changed (nothing published is ever overwritten, invariant 7; every
+#   receipt is kept, spec v1 §8).
+name: ots
+
+on:
+  push:
+    branches: [main]
+    paths: ['commitments/**/*.json']
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ots
+  cancel-in-progress: false
+
+jobs:
+  stamp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'opentimestamps-client==0.8.0'
+      - name: Stamp new commitment files
+        run: |
+          shopt -s globstar nullglob
+          for f in commitments/**/*.json; do
+            [ -f "$f.ots" ] || ots stamp "$f"
+          done
+      - name: Upgrade pending proofs (written as .complete.ots)
+        run: |
+          shopt -s globstar nullglob
+          for p in commitments/**/*.json.ots; do
+            done_file="${p%.ots}.complete.ots"
+            [ -f "$done_file" ] && continue
+            cp "$p" /tmp/upgrade.ots
+            if ots upgrade /tmp/upgrade.ots >/dev/null 2>&1 && ots info /tmp/upgrade.ots | grep -q BitcoinBlockHeaderAttestation; then
+              cp /tmp/upgrade.ots "$done_file"
+            fi
+            rm -f /tmp/upgrade.ots /tmp/upgrade.ots.bak
+          done
+      - name: Commit
+        run: |
+          git config user.name 'indicatorium-ots'
+          git config user.email 'ots@users.noreply.github.com'
+          git add -A commitments
+          if ! git diff --cached --quiet; then
+            git commit -m "ots: stamp and upgrade commitment proofs"
+            git push
+          fi
